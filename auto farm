@@ -1,0 +1,759 @@
+--[[ VOXEL WARS v16 | mueve antes de medir + disparo con respaldo | X o F3 apagan ]]
+local genv = (getgenv and getgenv()) or _G
+if genv.VOXEL_UNLOAD then pcall(genv.VOXEL_UNLOAD) end
+print("[VOXEL] cargando v16...")
+
+local okAll, errAll = xpcall(function()
+
+if not game:IsLoaded() then game.Loaded:Wait() end
+
+local CFG = {
+	Farm = true, AutoQueue = true, PickWinner = true, FollowTeam = true,
+	Vehicles = true, RocketVeh = true, Retreat = true, AutoRevive = true, SafeZone = true,
+	Hover = true, HoverMode = "arriba", HoverHeight = 5, Jitter = 6, BurstRounds = 3,
+	Cycle = 0.4, Behind = 4, Up = 1.2, Range = 900, ShootRange = 70, MaxTargets = 6,
+	Settle = 0.04, MaxShots = 15, ShotDelay = 0.035, RetreatHP = 30,
+	NewServer = true, Cooldown = 40, RewardWait = 14, MaxDead = 90,
+}
+
+local Players = game:GetService("Players")
+local VU      = game:GetService("VirtualUser")
+local TS      = game:GetService("TeleportService")
+local UIS     = game:GetService("UserInputService")
+local SG      = game:GetService("StarterGui")
+local player  = Players.LocalPlayer
+genv.VOXEL_CFG = CFG
+
+local RUNNING, deadTime, emptyCycles, leaving, joinedAt = true, 0, 0, false, os.clock()
+local lastErr, gui, panel, body, statusLbl, kills, safePoint = "ninguno", nil, nil, nil, nil, 0, nil
+local joinedSide, pads, lastSlot, lastSwitch, lastRevive = nil, {red = nil, blue = nil}, nil, 0, 0
+local state, endedAt, lastJoinTry, fireMode = "lobby", 0, 0, 1
+local conns = {}
+
+local function safe(fn, ...)
+	local ok, e = pcall(fn, ...)
+	if not ok then lastErr = tostring(e); warn("[VOXEL] " .. lastErr) end
+	return ok
+end
+local function track(c) table.insert(conns, c); return c end
+local function C(r, g, b) return Color3.fromRGB(r, g, b) end
+local function new(cl, props, parent)
+	local o = Instance.new(cl)
+	for k, v in pairs(props) do o[k] = v end
+	if parent then o.Parent = parent end
+	return o
+end
+local function log(m) if statusLbl then statusLbl.Text = m .. " | kills: " .. kills .. " | " .. state end end
+local function parseNum(s) return tonumber((string.gsub(s or "", "[^%d%.]", ""))) end
+local function hsv(c) local h, s, v = Color3.toHSV(c); return h, s, v end
+local function isRed(c) local h, s, v = hsv(c); return (h < 0.06 or h > 0.93) and s > 0.45 and v > 0.3 end
+local function isBlue(c) local h, s, v = hsv(c); return h > 0.52 and h < 0.72 and s > 0.45 and v > 0.28 end
+local function colorSide(c)
+	if not c then return nil end
+	if isRed(c) then return "red" end
+	if isBlue(c) then return "blue" end
+	return nil
+end
+local function norm(s)
+	if not s then return nil end
+	s = string.lower(tostring(s))
+	if s:find("red") or s:find("rojo") then return "red" end
+	if s:find("blue") or s:find("azul") then return "blue" end
+	return s
+end
+
+local CG, VIM
+pcall(function() CG = game:GetService("CoreGui") end)
+pcall(function() VIM = game:GetService("VirtualInputManager") end)
+
+local function attachGui()
+	if not gui or not gui.Parent then
+		if not gui then
+			gui = Instance.new("ScreenGui")
+			gui.Name = "VOXEL_PANEL"; gui.ResetOnSpawn = false; gui.IgnoreGuiInset = true
+			gui.DisplayOrder = 2147483647; gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+		end
+		local ok = pcall(function() gui.Parent = player.PlayerGui end)
+		if not ok or not gui.Parent then pcall(function() gui.Parent = CG end) end
+	end
+end
+
+local function unload()
+	if not RUNNING then return end
+	RUNNING = false
+	for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
+	local ch = player.Character
+	if ch then
+		local r = ch:FindFirstChild("HumanoidRootPart")
+		if r then pcall(function() r.Anchored = false end) end
+		local h = ch:FindFirstChildOfClass("Humanoid")
+		if h then pcall(function() h.AutoRotate = true end) end
+	end
+	if gui then gui:Destroy() end
+	genv.VOXEL_UNLOAD = nil
+	print("[VOXEL] desactivado")
+end
+genv.VOXEL_UNLOAD = unload
+
+local function buildPanel()
+	pcall(function() if panel then panel:Destroy() end end)
+	attachGui()
+	panel = new("Frame", {Size = UDim2.new(0, 282, 0, 470), Position = UDim2.new(0, 90, 0, 50),
+		BackgroundColor3 = C(16, 16, 20), BorderSizePixel = 0}, gui)
+	new("UICorner", {CornerRadius = UDim.new(0, 8)}, panel)
+	local title = new("Frame", {Size = UDim2.new(1, 0, 0, 30), BackgroundColor3 = C(26, 26, 34), BorderSizePixel = 0}, panel)
+	new("UICorner", {CornerRadius = UDim.new(0, 8)}, title)
+	new("TextLabel", {Size = UDim2.new(1, -70, 1, 0), Position = UDim2.new(0, 10, 0, 0), BackgroundTransparency = 1,
+		Text = "VOXEL v16", TextColor3 = C(150, 255, 180), Font = Enum.Font.Code, TextSize = 13,
+		TextXAlignment = Enum.TextXAlignment.Left}, title)
+	local minBtn = new("TextButton", {Size = UDim2.new(0, 26, 1, 0), Position = UDim2.new(1, -56, 0, 0),
+		BackgroundTransparency = 1, Text = "–", TextColor3 = C(210, 210, 220), Font = Enum.Font.Code, TextSize = 18}, title)
+	local closeBtn = new("TextButton", {Size = UDim2.new(0, 26, 1, 0), Position = UDim2.new(1, -28, 0, 0),
+		BackgroundTransparency = 1, Text = "X", TextColor3 = C(255, 120, 120), Font = Enum.Font.Code, TextSize = 15}, title)
+	body = new("ScrollingFrame", {Size = UDim2.new(1, -16, 1, -76), Position = UDim2.new(0, 8, 0, 38),
+		BackgroundTransparency = 1, ScrollBarThickness = 4, AutomaticCanvasSize = Enum.AutomaticSize.Y,
+		CanvasSize = UDim2.new(0, 0, 0, 0), BorderSizePixel = 0}, panel)
+	new("UIListLayout", {Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder}, body)
+	statusLbl = new("TextLabel", {Size = UDim2.new(1, 0, 0, 28), BackgroundColor3 = C(12, 12, 15), BorderSizePixel = 0,
+		Text = "listo", TextColor3 = C(140, 240, 170), Font = Enum.Font.Code, TextSize = 11,
+		TextWrapped = true, LayoutOrder = 1}, body)
+	new("UICorner", {CornerRadius = UDim.new(0, 6)}, statusLbl)
+
+	local function toggle(label, key, order)
+		local b = new("TextButton", {Size = UDim2.new(1, 0, 0, 25),
+			BackgroundColor3 = CFG[key] and C(30, 70, 45) or C(32, 32, 40), BorderSizePixel = 0,
+			Text = label .. ": " .. (CFG[key] and "ON" or "OFF"), TextColor3 = C(230, 230, 235),
+			Font = Enum.Font.Code, TextSize = 12, LayoutOrder = order}, body)
+		new("UICorner", {CornerRadius = UDim.new(0, 6)}, b)
+		track(b.MouseButton1Click:Connect(function()
+			CFG[key] = not CFG[key]
+			b.Text = label .. ": " .. (CFG[key] and "ON" or "OFF")
+			b.BackgroundColor3 = CFG[key] and C(30, 70, 45) or C(32, 32, 40)
+			log("cambio " .. label)
+		end))
+	end
+	local function stepper(label, key, mn, mx, st, order)
+		local row = new("Frame", {Size = UDim2.new(1, 0, 0, 25), BackgroundColor3 = C(24, 24, 30), BorderSizePixel = 0, LayoutOrder = order}, body)
+		new("UICorner", {CornerRadius = UDim.new(0, 6)}, row)
+		new("TextLabel", {Size = UDim2.new(1, -92, 1, 0), Position = UDim2.new(0, 8, 0, 0), BackgroundTransparency = 1,
+			Text = label, TextColor3 = C(200, 200, 210), Font = Enum.Font.Code, TextSize = 11,
+			TextXAlignment = Enum.TextXAlignment.Left}, row)
+		local val = new("TextLabel", {Size = UDim2.new(0, 38, 1, 0), Position = UDim2.new(1, -60, 0, 0),
+			BackgroundTransparency = 1, Text = tostring(CFG[key]), TextColor3 = C(150, 255, 180),
+			Font = Enum.Font.Code, TextSize = 12}, row)
+		local function mk(txt, off, d)
+			local b = new("TextButton", {Size = UDim2.new(0, 20, 1, -6), Position = UDim2.new(1, off, 0, 3),
+				BackgroundColor3 = C(44, 44, 56), BorderSizePixel = 0, Text = txt, TextColor3 = C(230, 230, 235),
+				Font = Enum.Font.Code, TextSize = 13}, row)
+			new("UICorner", {CornerRadius = UDim.new(0, 4)}, b)
+			track(b.MouseButton1Click:Connect(function()
+				CFG[key] = math.clamp(tonumber(string.format("%.2f", CFG[key] + d)) or CFG[key], mn, mx)
+				val.Text = tostring(CFG[key])
+			end))
+		end
+		mk("−", -82, -st); mk("+", -22, st)
+	end
+
+	toggle("FARM (F2)", "Farm", 2)
+	toggle("AUTO-BANDO", "AutoQueue", 3)
+	toggle("FLOTAR", "Hover", 4)
+	toggle("COHETES A VEHICULOS", "RocketVeh", 5)
+	toggle("AUTO-REANIMAR", "AutoRevive", 6)
+	toggle("VEHICULOS", "Vehicles", 7)
+	toggle("RETROCEDER", "Retreat", 8)
+	stepper("ALTURA FLOTAR", "HoverHeight", 2, 20, 1, 9)
+	stepper("VELOCIDAD", "Cycle", 0.3, 1.5, 0.05, 10)
+	stepper("RANGO DISPARO", "ShootRange", 20, 150, 5, 11)
+	stepper("BALAS MAX", "MaxShots", 2, 30, 1, 12)
+	stepper("MOVIMIENTO", "Jitter", 0, 14, 1, 13)
+
+	local dragging, dragStart, startPos
+	track(title.InputBegan:Connect(function(i)
+		if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+			dragging = true; dragStart = i.Position; startPos = panel.Position
+		end
+	end))
+	track(UIS.InputChanged:Connect(function(i)
+		if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
+			local d = i.Position - dragStart
+			panel.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+		end
+	end))
+	track(UIS.InputEnded:Connect(function(i)
+		if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then dragging = false end
+	end))
+	local mini = false
+	track(minBtn.MouseButton1Click:Connect(function()
+		mini = not mini
+		body.Visible = not mini
+		panel.Size = mini and UDim2.new(0, 282, 0, 30) or UDim2.new(0, 282, 0, 470)
+		minBtn.Text = mini and "+" or "–"
+	end))
+	track(closeBtn.MouseButton1Click:Connect(unload))
+end
+
+safe(buildPanel)
+safe(function() SG:SetCore("SendNotification", {Title = "Voxel v16", Text = "Se mueve antes de medir", Duration = 5}) end)
+
+task.spawn(function()
+	while RUNNING do
+		task.wait(2)
+		safe(function()
+			if not gui or not gui.Parent then attachGui() end
+			if not panel or not panel.Parent then buildPanel() end
+		end)
+	end
+end)
+task.spawn(function() while RUNNING do task.wait(30) print("[VOXEL] vivo | kills:", kills, "| estado:", state, "| yo:", tostring(joinedSide), "| err:", lastErr) end end)
+
+local KEYS = {"team", "bando", "side", "equipo", "faction"}
+local function readSide(inst)
+	if not inst then return nil end
+	local ok, res = pcall(function()
+		for k, v in pairs(inst:GetAttributes()) do
+			local lk = string.lower(k)
+			for _, key in ipairs(KEYS) do
+				if string.find(lk, key, 1, true) then
+					local s = tostring(v)
+					if s ~= "" and s ~= "nil" and s ~= "0" then return norm(s) end
+				end
+			end
+		end
+		for _, c in ipairs(inst:GetChildren()) do
+			if c:IsA("StringValue") or c:IsA("IntValue") or c:IsA("NumberValue") then
+				local lk = string.lower(c.Name)
+				for _, key in ipairs(KEYS) do
+					if string.find(lk, key, 1, true) then return norm(tostring(c.Value)) end
+				end
+			end
+		end
+		return nil
+	end)
+	if ok then return res end
+	return nil
+end
+local function tagSide(model)
+	local s
+	pcall(function()
+		for _, g in ipairs(model:GetDescendants()) do
+			if not s then
+				if g:IsA("TextLabel") then s = colorSide(g.TextColor3)
+				elseif g:IsA("Highlight") then s = colorSide(g.FillColor) end
+			end
+		end
+	end)
+	return s
+end
+local function sideOf(p)
+	if not p then return nil end
+	local t = readSide(p)
+	if not t and p.Character then t = readSide(p.Character) end
+	if not t and p.Character then t = tagSide(p.Character) end
+	if not t and p.Team then t = norm(p.Team.Name) end
+	return t
+end
+
+local function scores()
+	local red, blue = 0, 0
+	local function scan(list)
+		for _, g in ipairs(list) do
+			if g:IsA("TextLabel") and g.Visible then
+				local v = parseNum(g.Text)
+				if v and v >= 1 then
+					if isRed(g.TextColor3) then red = math.max(red, v) end
+					if isBlue(g.TextColor3) then blue = math.max(blue, v) end
+				end
+			end
+		end
+	end
+	pcall(function() scan(player.PlayerGui:GetDescendants()) end)
+	if CG then pcall(function() scan(CG:GetDescendants()) end) end
+	return red, blue
+end
+local function winningSide()
+	local r, b = scores()
+	if r > b then return "red" end
+	if b > r then return "blue" end
+	return joinedSide or "red"
+end
+
+local function padShape(d) return math.min(d.Size.X, d.Size.Y) <= 4 and math.max(d.Size.X, d.Size.Y, d.Size.Z) >= 5 end
+local function refreshPads()
+	local root = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+	local base = root and root.Position or Vector3.new(0, 0, 0)
+	local rB, bB, rD, bD
+	pcall(function()
+		for _, d in ipairs(workspace:GetDescendants()) do
+			if d:IsA("BasePart") and padShape(d) then
+				local dist = (d.Position - base).Magnitude
+				if dist < 400 then
+					if isRed(d.Color) and (not rD or dist < rD) then rB, rD = d, dist end
+					if isBlue(d.Color) and (not bD or dist < bD) then bB, bD = d, dist end
+				end
+			end
+		end
+	end)
+	if rB then pads.red = rB end
+	if bB then pads.blue = bB end
+end
+local function padDist()
+	local root = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+	if not root then return 1e9 end
+	local d = 1e9
+	for _, p in pairs(pads) do
+		local dd = (p.Position - root.Position).Magnitude
+		if dd < d then d = dd end
+	end
+	return d
+end
+local function clickPart(pad)
+	pcall(function()
+		for _, d in ipairs(pad:GetDescendants()) do
+			if d:IsA("ClickDetector") and fireclickdetector then fireclickdetector(d) end
+		end
+	end)
+	local cam = workspace.CurrentCamera
+	pcall(function()
+		local sp, on = cam:WorldToViewportPoint(pad.Position)
+		if on then VU:CaptureController(); VU:ClickButton1(Vector2.new(sp.X, sp.Y)) end
+	end)
+end
+local function tweenTo(root, target, dur)
+	local start = root.Position
+	local t0 = os.clock()
+	while RUNNING do
+		local a = (os.clock() - t0) / dur
+		if a >= 1 then break end
+		root.CFrame = CFrame.new(start:Lerp(target, a))
+		task.wait(0.02)
+	end
+	root.CFrame = CFrame.new(target)
+end
+
+local function rawPress(n)
+	local names = {[1] = "One", [2] = "Two", [3] = "Three", [4] = "Four", [5] = "Five"}
+	pcall(function()
+		if keypress and keyrelease then keypress(48 + n); task.wait(0.04); keyrelease(48 + n); return end
+		if VIM then
+			VIM:SendKeyEvent(true, Enum.KeyCode[names[n]], false, game)
+			task.wait(0.04)
+			VIM:SendKeyEvent(false, Enum.KeyCode[names[n]], false, game)
+		end
+	end)
+end
+local function pressSlot(n)
+	if lastSlot == n then
+		rawPress((n == 1) and 2 or 1)
+		task.wait(0.07)
+	end
+	rawPress(n)
+	lastSlot = n
+end
+local function ammoOf(tool)
+	if not tool then return nil end
+	local v
+	pcall(function()
+		for k, x in pairs(tool:GetAttributes()) do
+			local lk = string.lower(k)
+			if lk:find("ammo") or lk:find("mag") or lk:find("clip") then v = tonumber(x) end
+		end
+		for _, c in ipairs(tool:GetChildren()) do
+			if c:IsA("NumberValue") or c:IsA("IntValue") or c:IsA("StringValue") then
+				local lk = string.lower(c.Name)
+				if lk:find("ammo") or lk:find("mag") or lk:find("clip") then v = tonumber(c.Value) end
+			end
+		end
+	end)
+	return v
+end
+local function isMelee(tool)
+	if not tool then return false end
+	local n = string.lower(tool.Name)
+	return n:find("pala") or n:find("shovel") or n:find("mina") or n:find("mine") or n:find("cuchillo") or n:find("knife")
+end
+local function currentTool(char)
+	local h = char and char:FindFirstChildOfClass("Humanoid")
+	return h and h:FindFirstChildOfClass("Tool")
+end
+local function equipSlot(n)
+	if os.clock() - lastSwitch < 0.7 then return end
+	lastSwitch = os.clock()
+	pressSlot(n)
+	task.wait(0.12)
+end
+local NEXT = {[1] = 2, [2] = 3, [3] = 1, [5] = 1}
+local function ensureWeapon(char)
+	if os.clock() - lastSwitch < 1.0 then return end
+	local cur = currentTool(char)
+	if not cur then equipSlot(1); return end
+	if isMelee(cur) then equipSlot(1); return end
+	local a = ammoOf(cur)
+	if a ~= nil and a <= 0 then
+		local n = 1
+		for _ = 1, 3 do
+			n = NEXT[n] or 1
+			equipSlot(n)
+			local t = currentTool(char)
+			local aa = ammoOf(t)
+			if t and not isMelee(t) and (aa == nil or aa > 0) then return end
+		end
+	end
+end
+
+local function fireAt(aim)
+	local cam = workspace.CurrentCamera
+	if not cam then return end
+	pcall(function() cam.CFrame = CFrame.new(cam.CFrame.Position, aim.Position) end)
+	local sp, on = cam:WorldToViewportPoint(aim.Position)
+	local pos = on and Vector2.new(sp.X, sp.Y) or Vector2.new(cam.ViewportSize.X / 2, cam.ViewportSize.Y / 2)
+	pcall(function() if mousemoveabs then mousemoveabs(pos.X, pos.Y) end end)
+	safe(function()
+		VU:CaptureController()
+		if fireMode == 1 and mouse1press and mouse1release then
+			mouse1press()
+			task.wait(0.025)
+			mouse1release()
+		else
+			VU:ClickButton1(pos)
+		end
+	end)
+end
+local function clickCenter()
+	local cam = workspace.CurrentCamera
+	local vp = (cam and cam.ViewportSize) or Vector2.new(1280, 720)
+	safe(function() VU:CaptureController(); VU:ClickButton1(Vector2.new(vp.X / 2, vp.Y / 2)) end)
+end
+local function charHum()
+	local c = player.Character
+	if not c then return nil, nil end
+	return c, c:FindFirstChildOfClass("Humanoid")
+end
+local function alive()
+	local c, h = charHum()
+	local r = c and c:FindFirstChild("HumanoidRootPart")
+	if h and h.Health > 0 and r then return c, h, r end
+	return c, h, nil
+end
+local function reallyVisible(g)
+	local n = g
+	while n and n ~= player.PlayerGui do
+		if n:IsA("GuiObject") and not n.Visible then return false end
+		n = n.Parent
+	end
+	return true
+end
+local function downedBtn()
+	local _, h = charHum()
+	local hp = h and h.Health or 0
+	if hp > 0 then return nil end
+	local hit
+	pcall(function()
+		for _, g in ipairs(player.PlayerGui:GetDescendants()) do
+			if g:IsA("TextButton") and reallyVisible(g) then
+				local t = ""
+				pcall(function() t = string.lower(g.Text) end)
+				if t:find("reanimar") or t:find("revivir") or t:find("pedir ayuda") then hit = g end
+			end
+		end
+	end)
+	return hit
+end
+local function zoneWarn()
+	local hit
+	pcall(function()
+		for _, g in ipairs(player.PlayerGui:GetDescendants()) do
+			if g:IsA("TextLabel") and g.Visible then
+				local t = string.lower(g.Text or "")
+				if (t:find("fuera") and t:find("zona")) or (t:find("out of") and t:find("zone")) then hit = true end
+			end
+		end
+	end)
+	return hit
+end
+local function inLobbyZone(p)
+	local c = p.Character
+	local r = c and c:FindFirstChild("HumanoidRootPart")
+	if not r then return true end
+	for _, pad in pairs(pads) do
+		if (pad.Position - r.Position).Magnitude < 140 then return true end
+	end
+	return false
+end
+local function candidates()
+	local out, seen = {}, {}
+	local function add(model, p)
+		if not model or seen[model] then return end
+		seen[model] = true
+		local h = model:FindFirstChildOfClass("Humanoid")
+		local r = model:FindFirstChild("HumanoidRootPart")
+		if not (h and r and h.Health > 0) then return end
+		if inLobbyZone(p) then return end
+		local me = joinedSide
+		if me then
+			local t = sideOf(p)
+			if t and t == me then return end   -- compañero confirmado
+		end
+		local veh
+		if CFG.Vehicles and h.Sit and h.SeatPart then
+			local par = h.SeatPart.Parent
+			veh = (par and par.PrimaryPart) or h.SeatPart
+		end
+		out[#out+1] = {r = r, h = h, n = model.Name, veh = veh}
+	end
+	for _, p in ipairs(Players:GetPlayers()) do
+		if p ~= player then add(p.Character, p) end
+	end
+	return out
+end
+
+local function retreat(root, hum)
+	if not CFG.Retreat then return end
+	local pct = (hum.MaxHealth > 0) and (hum.Health / hum.MaxHealth) * 100 or 100
+	if pct > CFG.RetreatHP then return end
+	log("retirada " .. math.floor(pct) .. "%")
+	local mates = {}
+	for _, p in ipairs(Players:GetPlayers()) do
+		if p ~= player and p.Character and sideOf(p) == joinedSide and not inLobbyZone(p) then
+			local r = p.Character:FindFirstChild("HumanoidRootPart")
+			if r then mates[#mates+1] = r end
+		end
+	end
+	if #mates > 0 then root.CFrame = mates[math.random(#mates)].CFrame * CFrame.new(0, 3, 14)
+	elseif safePoint then root.CFrame = CFrame.new(safePoint + Vector3.new(0, 6, 0)) end
+	root.AssemblyLinearVelocity = Vector3.zero
+end
+
+local function hoverPos(hrp, isVeh)
+	if CFG.HoverMode == "abajo" then return hrp.Position - Vector3.new(0, CFG.HoverHeight, 0) end
+	return hrp.Position + Vector3.new(0, CFG.HoverHeight + (isVeh and 8 or 0), 0)
+end
+
+local function killTarget(root, char, e)
+	local isVeh = e.veh ~= nil
+	if isVeh and CFG.RocketVeh then equipSlot(3) end
+
+	-- 1) PRIMERO se mueve
+	local base = CFG.Hover and hoverPos(e.r, isVeh) or (e.r.CFrame * CFrame.new(0, CFG.Up, CFG.Behind)).Position
+	local aimNow = e.veh or (e.r.Parent and e.r.Parent:FindFirstChild("Head")) or e.r
+	pcall(function()
+		root.CFrame = CFrame.lookAt(base, aimNow.Position)
+		root.AssemblyLinearVelocity = Vector3.zero
+	end)
+	task.wait(CFG.Settle)
+
+	-- 2) DESPUES se mide
+	local d = (e.r.Position - root.Position).Magnitude
+	if CFG.OnlyClose and d > CFG.ShootRange then
+		-- segundo intento pegado encima
+		pcall(function()
+			root.CFrame = CFrame.new(e.r.Position + Vector3.new(0, 3, 0))
+			root.AssemblyLinearVelocity = Vector3.zero
+		end)
+		task.wait(CFG.Settle)
+		d = (e.r.Position - root.Position).Magnitude
+		if d > CFG.ShootRange then log("lejos " .. math.floor(d)); return false end
+	end
+
+	local hpBefore = e.h.Health
+	local rounds = isVeh and 3 or CFG.BurstRounds
+	for _ = 1, rounds do
+		if not (e.h and e.h.Health > 0) then break end
+		for _ = 1, (isVeh and CFG.MaxShots * 2 or CFG.MaxShots) do
+			if not RUNNING or not (e.h and e.h.Health > 0) then break end
+			local aim = e.veh or (e.r.Parent and e.r.Parent:FindFirstChild("Head")) or e.r
+			local j = CFG.Jitter
+			local pos = base + Vector3.new(math.random(-j, j), math.random(-j, j) * 0.4, math.random(-j, j))
+			pcall(function()
+				root.CFrame = CFrame.lookAt(pos, aim.Position)
+				root.AssemblyLinearVelocity = Vector3.zero
+			end)
+			fireAt(aim)
+			task.wait(CFG.ShotDelay)
+		end
+	end
+	if isVeh and CFG.RocketVeh then equipSlot(1) end
+
+	local dealt = hpBefore - (e.h and e.h.Health or 0)
+	if e.h and e.h.Health > 0 and dealt <= 0 then
+		fireMode = (fireMode == 1) and 2 or 1
+		log("SIN DAÑO, modo " .. fireMode)
+		return false
+	end
+	if e.h and e.h.Health > 0 then log("golpe " .. math.floor(dealt) .. " hp " .. math.floor(e.h.Health)); return false end
+	kills = kills + 1
+	log("kill d=" .. math.floor(d))
+	return true
+end
+
+track(player.CharacterAdded:Connect(function(char)
+	deadTime = 0; joinedAt = os.clock(); lastSwitch = 0; lastSlot = nil; safePoint = nil
+	task.wait(0.4)
+	local h = char:FindFirstChildOfClass("Humanoid")
+	if h then h.AutoRotate = false end
+	safe(function() if not panel or not panel.Parent then buildPanel() end end)
+end))
+track(player.Idled:Connect(function() safe(function() VU:CaptureController(); VU:ClickButton2(Vector2.new()) end) end))
+track(UIS.InputBegan:Connect(function(i, gp)
+	if gp then return end
+	if i.KeyCode == Enum.KeyCode.F2 then
+		CFG.Farm = not CFG.Farm; log(CFG.Farm and "FARM ON" or "FARM OFF")
+	elseif i.KeyCode == Enum.KeyCode.F3 then unload() end
+end))
+task.spawn(function() while RUNNING do task.wait(25) clickCenter() end end)
+
+local function newServer()
+	if leaving or os.clock() - joinedAt < CFG.Cooldown then return end
+	leaving = true; log("SERVIDOR NUEVO")
+	task.wait(1.5)
+	safe(function() TS:Teleport(game.PlaceId, player) end)
+	task.wait(20); leaving = false
+end
+
+local function joinSide()
+	if os.clock() - lastJoinTry < 4 then return end
+	lastJoinTry = os.clock()
+	refreshPads()
+	local side = CFG.PickWinner and winningSide() or (math.random(2) == 1 and "red" or "blue")
+	local pad = pads[side] or pads.red or pads.blue
+	local _, hum, root = alive()
+	if not pad or not root then log("sin circulo " .. side); return end
+	joinedSide = side
+	log("tween a " .. side)
+	pcall(function() root.Anchored = false end)
+	tweenTo(root, pad.Position + Vector3.new(0, 3, 0), 1.1)
+	clickPart(pad)
+	if hum then hum:MoveTo(pad.Position) end
+end
+
+task.spawn(function()
+	while RUNNING do
+		task.wait(1.5)
+		if CFG.AutoQueue and state ~= "match" then safe(joinSide) end
+	end
+end)
+
+task.spawn(function()
+	while RUNNING do
+		task.wait(1)
+		safe(function()
+			local _, _, r = alive()
+			if not r then return end
+			local near = padDist() < 85
+			if state == "match" and near then
+				state = "ended"; endedAt = os.clock()
+				pcall(function() r.Anchored = false end)
+				log("ronda terminada, cobrando")
+			elseif state ~= "match" and not near and joinedSide then
+				state = "match"
+			end
+			if state == "ended" and os.clock() - endedAt > CFG.RewardWait and CFG.NewServer then
+				newServer()
+				state = "lobby"
+			end
+		end)
+	end
+end)
+
+task.spawn(function()
+	while RUNNING do
+		task.wait(CFG.Cycle)
+		if CFG.Farm then
+			safe(function()
+				if state ~= "match" then return end
+				if CFG.AutoRevive then
+					local btn = downedBtn()
+					if btn then
+						if os.clock() - lastRevive > 2 then
+							lastRevive = os.clock()
+							safe(function() VU:CaptureController(); VU:ClickButton1(btn.AbsolutePosition + btn.AbsoluteSize / 2) end)
+							log("reanimando")
+						end
+						return
+					end
+				end
+
+				local char, hum, root = alive()
+				if not (char and hum and root) then return end
+
+				if CFG.SafeZone then
+					if zoneWarn() then
+						if safePoint then
+							root.CFrame = CFrame.new(safePoint + Vector3.new(0, 6, 0))
+							log("FUERA DE ZONA")
+							return
+						end
+					elseif hum.FloorMaterial ~= Enum.Material.Air then safePoint = root.Position end
+				end
+
+				ensureWeapon(char)
+				retreat(root, hum)
+
+				local list, nearL = candidates(), {}
+				for _, e in ipairs(list) do
+					local d = (e.r.Position - root.Position).Magnitude
+					if d <= CFG.Range then nearL[#nearL+1] = {r = e.r, d = d, n = e.n, h = e.h, veh = e.veh} end
+				end
+				table.sort(nearL, function(a, b)
+					if (a.veh ~= nil) ~= (b.veh ~= nil) then return a.veh ~= nil end
+					local ha = a.h and a.h.Health or 100
+					local hb = b.h and b.h.Health or 100
+					if ha ~= hb then return ha < hb end
+					return a.d < b.d
+				end)
+
+				if #nearL == 0 then
+					emptyCycles = emptyCycles + 1
+					log("sin enemigos (" .. #list .. ")")
+					if emptyCycles >= 3 and CFG.FollowTeam then
+						local mates = {}
+						for _, p in ipairs(Players:GetPlayers()) do
+							if p ~= player and p.Character and sideOf(p) == joinedSide and not inLobbyZone(p) then
+								local r = p.Character:FindFirstChild("HumanoidRootPart")
+								if r then mates[#mates+1] = r end
+							end
+						end
+						if #mates > 0 then
+							root.CFrame = mates[math.random(#mates)].CFrame * CFrame.new(0, 2, 9)
+							log("sigo a mi equipo")
+						end
+					end
+					return
+				end
+				emptyCycles = 0
+
+				for i = 1, math.min(#nearL, CFG.MaxTargets) do
+					if not RUNNING or state ~= "match" then break end
+					local _, h2, r2 = alive()
+					if not (h2 and r2 and h2.Health > 0) then break end
+					local e = nearL[i]
+					if e.h and e.h.Health > 0 then killTarget(r2, h2.Parent, e) end
+				end
+			end)
+		end
+	end
+end)
+
+task.spawn(function()
+	task.wait(25)
+	while RUNNING do
+		task.wait(10)
+		safe(function()
+			if downedBtn() then deadTime = 0; return end
+			local _, h, r = alive()
+			if not r or not h or h.Health <= 0 then
+				deadTime = deadTime + 10
+				if deadTime >= CFG.MaxDead and state == "match" and CFG.NewServer then
+					deadTime = 0
+					newServer()
+				end
+			else deadTime = 0 end
+		end)
+	end
+end)
+
+log("listo | lado: " .. tostring(joinedSide))
+print("[VOXEL] v16 listo")
+
+end, function(e) return tostring(e) .. "\n" .. debug.traceback() end)
+
+if not okAll then warn("[VOXEL] FALLO GENERAL: " .. tostring(errAll)) end
